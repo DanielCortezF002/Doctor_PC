@@ -1,17 +1,16 @@
--- ============================================================
--- Migration 002: Service Functions
--- Doctor PC — Technical service operations
--- ============================================================
--- DO NOT apply to production without DIRECTOR approval.
--- Requires: schema.sql tables already applied.
--- Rollback: See bottom of this file.
--- ============================================================
-
 begin;
 
--- ─── Create Service Order ───
+-- Internal privileged functions: do not expose this schema.
+create schema if not exists dp_private;
 
-create or replace function public.dp_create_service_order(
+revoke all on schema dp_private
+from public, anon, authenticated;
+
+grant usage on schema dp_private to authenticated;
+
+-- CREATE SERVICE ORDER: ADMIN ONLY
+
+create or replace function dp_private.dp_create_service_order(
     p_client text,
     p_device text,
     p_issue text,
@@ -23,39 +22,23 @@ create or replace function public.dp_create_service_order(
 returns bigint
 language plpgsql
 security definer
-set search_path = public
+set search_path = ''
 as $$
 declare
     v_id bigint;
     v_now timestamptz := now();
-    v_history jsonb;
 begin
-    -- Authorization: at least authenticated
-    if (select auth.uid()) is null then
-        raise exception 'UNAUTHORIZED: Se requiere autenticacion';
+    if auth.uid() is null
+       or (auth.jwt()->'app_metadata'->>'role')
+          is distinct from 'doctor_pc_admin' then
+        raise exception 'UNAUTHORIZED: Administrador requerido';
     end if;
 
-    -- Validation
-    if length(trim(p_client)) = 0 then
-        raise exception 'FIELDS_REQUIRED: Cliente obligatorio';
+    if nullif(trim(p_client), '') is null
+       or nullif(trim(p_device), '') is null
+       or nullif(trim(p_issue), '') is null then
+        raise exception 'FIELDS_REQUIRED: Campos obligatorios';
     end if;
-    if length(trim(p_device)) = 0 then
-        raise exception 'FIELDS_REQUIRED: Equipo obligatorio';
-    end if;
-    if length(trim(p_issue)) = 0 then
-        raise exception 'FIELDS_REQUIRED: Falla obligatoria';
-    end if;
-
-    -- If customer_id supplied, it must match the caller or caller must be admin
-    if p_customer_id is not null
-       and p_customer_id <> (select auth.uid())
-       and public.dp_caller_role() <> 'doctor_pc_admin' then
-        raise exception 'UNAUTHORIZED: No puede crear ordenes para otro cliente';
-    end if;
-
-    v_history := jsonb_build_array(
-        jsonb_build_object('status', 'Recibido', 'date', v_now)
-    );
 
     insert into public.dp_service_orders (
         customer_id, client, phone, device, serial,
@@ -63,9 +46,16 @@ begin
         created_at, updated_at
     )
     values (
-        coalesce(p_customer_id, (select auth.uid())),
-        trim(p_client), p_phone, trim(p_device), p_serial,
-        p_accessories, trim(p_issue), 'Recibido', v_history,
+        p_customer_id,
+        trim(p_client), p_phone, trim(p_device),
+        p_serial, p_accessories, trim(p_issue),
+        'Recibido',
+        jsonb_build_array(
+            jsonb_build_object(
+                'status', 'Recibido',
+                'date', v_now
+            )
+        ),
         v_now, v_now
     )
     returning id into v_id;
@@ -74,91 +64,95 @@ begin
 end;
 $$;
 
--- ─── Update Service Order Status (state machine) ───
+-- SERVICE TRANSITIONS
 
-create or replace function public.dp_update_order_status(
+create or replace function dp_private.dp_update_order_status(
     p_order_id bigint,
     p_target_status text
 )
 returns void
 language plpgsql
 security definer
-set search_path = public
+set search_path = ''
 as $$
 declare
-    v_current_status text;
+    v_status text;
     v_customer_id uuid;
-    v_expected_next text;
+    v_expected text;
+    v_admin boolean;
     v_now timestamptz := now();
-    v_valid_statuses text[] := array[
-        'Recibido', 'Diagnostico', 'Presupuesto emitido',
-        'Presupuesto aprobado', 'En reparacion',
-        'Listo para retiro', 'Entregado'
-    ];
-    v_current_idx integer;
 begin
-    if (select auth.uid()) is null then
-        raise exception 'UNAUTHORIZED: Se requiere autenticacion';
+    if auth.uid() is null
+       or coalesce(auth.jwt()->>'is_anonymous', 'false') = 'true' then
+        raise exception 'UNAUTHORIZED: Autenticacion requerida';
     end if;
 
-    -- Lock and read current state
-    select status, customer_id into v_current_status, v_customer_id
+    v_admin := (
+        auth.jwt()->'app_metadata'->>'role'
+    ) is not distinct from 'doctor_pc_admin';
+
+    if p_target_status is null then
+        raise exception 'INVALID_TRANSITION: Estado obligatorio';
+    end if;
+
+    select status, customer_id
+    into v_status, v_customer_id
     from public.dp_service_orders
     where id = p_order_id
     for update;
 
-    if v_current_status is null then
+    if not found then
         raise exception 'ORDER_NOT_FOUND: Orden inexistente';
     end if;
 
-    -- Permission: admin or order owner
-    if v_customer_id <> (select auth.uid())
-       and public.dp_caller_role() <> 'doctor_pc_admin' then
-        raise exception 'UNAUTHORIZED: No tiene permisos sobre esta orden';
+    if p_target_status = 'Presupuesto aprobado' then
+
+        if v_admin
+           or v_customer_id is distinct from auth.uid() then
+            raise exception 'UNAUTHORIZED: Solo el cliente propietario puede aprobar';
+        end if;
+
+    elsif not v_admin then
+
+        raise exception 'UNAUTHORIZED: Administrador requerido';
+
     end if;
 
-    -- Validate target status is a known status
-    if p_target_status <> all(v_valid_statuses) then
-        raise exception 'INVALID_TRANSITION: Estado destino desconocido';
+    v_expected := case v_status
+        when 'Recibido' then 'Diagnostico'
+        when 'Diagnostico' then 'Presupuesto emitido'
+        when 'Presupuesto emitido' then 'Presupuesto aprobado'
+        when 'Presupuesto aprobado' then 'En reparacion'
+        when 'En reparacion' then 'Listo para retiro'
+        when 'Listo para retiro' then 'Entregado'
+        else null
+    end;
+
+    if v_expected is null
+       or p_target_status is distinct from v_expected then
+        raise exception 'INVALID_TRANSITION: Transicion invalida';
     end if;
 
-    -- Find current index
-    v_current_idx := array_position(v_valid_statuses, v_current_status);
-    if v_current_idx is null then
-        raise exception 'INVALID_TRANSITION: Estado actual desconocido';
-    end if;
-
-    -- The only valid next is current_idx + 1
-    if v_current_idx >= array_length(v_valid_statuses, 1) then
-        raise exception 'INVALID_TRANSITION: La orden ya fue entregada';
-    end if;
-
-    v_expected_next := v_valid_statuses[v_current_idx + 1];
-
-    if p_target_status <> v_expected_next then
-        raise exception 'INVALID_TRANSITION: Transicion invalida de % a %',
-            v_current_status, p_target_status;
-    end if;
-
-    -- Special: "Presupuesto emitido" requires diagnosis via dp_issue_quote
     if p_target_status = 'Presupuesto emitido' then
-        raise exception 'DIAGNOSIS_REQUIRED: Registrar diagnostico y presupuesto con dp_issue_quote';
+        raise exception 'DIAGNOSIS_REQUIRED: Registrar diagnostico y presupuesto';
     end if;
 
     update public.dp_service_orders
-    set
-        status = p_target_status,
+    set status = p_target_status,
         updated_at = v_now,
         history = history || jsonb_build_array(
-            jsonb_build_object('status', p_target_status, 'date', v_now)
+            jsonb_build_object(
+                'status', p_target_status,
+                'date', v_now
+            )
         )
     where id = p_order_id;
 end;
 $$;
 
--- ─── Issue Quote (diagnosis + budget → "Presupuesto emitido") ───
+-- DIAGNOSIS AND QUOTE: ADMIN ONLY
 
-create or replace function public.dp_issue_quote(
+create or replace function dp_private.dp_issue_quote(
     p_order_id bigint,
     p_diagnosis text,
     p_solution text,
@@ -168,119 +162,168 @@ create or replace function public.dp_issue_quote(
 returns void
 language plpgsql
 security definer
-set search_path = public
+set search_path = ''
 as $$
 declare
     v_status text;
-    v_customer_id uuid;
-    v_total_quote bigint;
     v_now timestamptz := now();
 begin
-    if (select auth.uid()) is null then
-        raise exception 'UNAUTHORIZED: Se requiere autenticacion';
+    if auth.uid() is null
+       or (auth.jwt()->'app_metadata'->>'role')
+          is distinct from 'doctor_pc_admin' then
+        raise exception 'UNAUTHORIZED: Administrador requerido';
     end if;
 
-    -- Lock and read
-    select status, customer_id into v_status, v_customer_id
+    select status into v_status
     from public.dp_service_orders
     where id = p_order_id
     for update;
 
-    if v_status is null then
+    if not found then
         raise exception 'ORDER_NOT_FOUND: Orden inexistente';
     end if;
 
-    -- Permission: admin or owner
-    if v_customer_id <> (select auth.uid())
-       and public.dp_caller_role() <> 'doctor_pc_admin' then
-        raise exception 'UNAUTHORIZED: No tiene permisos sobre esta orden';
-    end if;
-
-    if v_status <> 'Diagnostico' then
+    if v_status is distinct from 'Diagnostico' then
         raise exception 'INVALID_TRANSITION: La orden debe estar en Diagnostico';
     end if;
 
-    -- Validation
-    if length(trim(p_diagnosis)) = 0 or length(trim(p_solution)) = 0 then
+    if nullif(trim(p_diagnosis), '') is null
+       or nullif(trim(p_solution), '') is null then
         raise exception 'FIELDS_REQUIRED: Diagnostico y solucion obligatorios';
     end if;
 
-    if p_parts_cost < 0 then
-        raise exception 'AMOUNT_INVALID: Costo de repuestos no puede ser negativo';
+    if p_parts_cost is null or p_labor_price is null
+       or p_parts_cost < 0 or p_labor_price < 0 then
+        raise exception 'AMOUNT_INVALID: Montos invalidos';
     end if;
 
-    if p_labor_price < 0 then
-        raise exception 'AMOUNT_INVALID: Precio de mano de obra no puede ser negativo';
-    end if;
-
-    v_total_quote := p_parts_cost + p_labor_price;
-
-    -- Check overflow (unlikely but safe)
-    if v_total_quote < 0 then
+    if p_parts_cost::numeric + p_labor_price::numeric
+       > 9007199254740991 then
         raise exception 'AMOUNT_OVERFLOW: Presupuesto fuera de rango';
     end if;
 
     update public.dp_service_orders
-    set
-        diagnosis = trim(p_diagnosis),
+    set diagnosis = trim(p_diagnosis),
         solution = trim(p_solution),
         parts_cost = p_parts_cost,
         labor_price = p_labor_price,
         status = 'Presupuesto emitido',
         updated_at = v_now,
         history = history || jsonb_build_array(
-            jsonb_build_object('status', 'Presupuesto emitido', 'date', v_now)
+            jsonb_build_object(
+                'status', 'Presupuesto emitido',
+                'date', v_now
+            )
         )
     where id = p_order_id;
 end;
 $$;
 
--- ─── Get Order History ───
+-- PUBLIC RPC INTERFACE: SECURITY INVOKER
+
+create or replace function public.dp_create_service_order(
+    p_client text,
+    p_device text,
+    p_issue text,
+    p_customer_id uuid default null,
+    p_phone text default null,
+    p_serial text default null,
+    p_accessories text default null
+)
+returns bigint
+language sql
+security invoker
+set search_path = ''
+as $$
+    select dp_private.dp_create_service_order(
+        p_client, p_device, p_issue, p_customer_id,
+        p_phone, p_serial, p_accessories
+    );
+$$;
+
+create or replace function public.dp_update_order_status(
+    p_order_id bigint,
+    p_target_status text
+)
+returns void
+language sql
+security invoker
+set search_path = ''
+as $$
+    select dp_private.dp_update_order_status(
+        p_order_id, p_target_status
+    );
+$$;
+
+create or replace function public.dp_issue_quote(
+    p_order_id bigint,
+    p_diagnosis text,
+    p_solution text,
+    p_parts_cost bigint,
+    p_labor_price bigint
+)
+returns void
+language sql
+security invoker
+set search_path = ''
+as $$
+    select dp_private.dp_issue_quote(
+        p_order_id, p_diagnosis, p_solution,
+        p_parts_cost, p_labor_price
+    );
+$$;
+
+-- READ ORDER: EXISTING RLS CONTROLS ACCESS
 
 create or replace function public.dp_get_order_history(
     p_order_id bigint
 )
 returns jsonb
 language plpgsql
-security definer
-set search_path = public
+security invoker
+set search_path = ''
 as $$
 declare
     v_result jsonb;
-    v_customer_id uuid;
 begin
-    if (select auth.uid()) is null then
-        raise exception 'UNAUTHORIZED: Se requiere autenticacion';
+    if auth.uid() is null
+       or coalesce(auth.jwt()->>'is_anonymous', 'false') = 'true' then
+        raise exception 'UNAUTHORIZED: Autenticacion requerida';
     end if;
 
-    select customer_id into v_customer_id
-    from public.dp_service_orders
-    where id = p_order_id;
-
-    if v_customer_id is null then
-        raise exception 'ORDER_NOT_FOUND: Orden inexistente';
-    end if;
-
-    if v_customer_id <> (select auth.uid())
-       and public.dp_caller_role() <> 'doctor_pc_admin' then
-        raise exception 'UNAUTHORIZED: No tiene permisos sobre esta orden';
-    end if;
-
-    select to_jsonb(o) into v_result
+    select to_jsonb(o)
+    into v_result
     from public.dp_service_orders o
     where o.id = p_order_id;
+
+    if not found then
+        raise exception 'ORDER_NOT_FOUND: Orden no disponible';
+    end if;
 
     return v_result;
 end;
 $$;
 
-commit;
+-- EXPLICIT EXECUTION PERMISSIONS
 
--- ============================================================
--- ROLLBACK (execute manually if needed):
---
--- drop function if exists public.dp_get_order_history(bigint);
--- drop function if exists public.dp_issue_quote(bigint, text, text, bigint, bigint);
--- drop function if exists public.dp_update_order_status(bigint, text);
--- drop function if exists public.dp_create_service_order(text, text, text, uuid, text, text, text);
--- ============================================================
+revoke all on function
+    dp_private.dp_create_service_order(text,text,text,uuid,text,text,text),
+    dp_private.dp_update_order_status(bigint,text),
+    dp_private.dp_issue_quote(bigint,text,text,bigint,bigint),
+    public.dp_create_service_order(text,text,text,uuid,text,text,text),
+    public.dp_update_order_status(bigint,text),
+    public.dp_issue_quote(bigint,text,text,bigint,bigint),
+    public.dp_get_order_history(bigint)
+from public, anon, authenticated;
+
+grant execute on function
+    dp_private.dp_create_service_order(text,text,text,uuid,text,text,text),
+    dp_private.dp_update_order_status(bigint,text),
+    dp_private.dp_issue_quote(bigint,text,text,bigint,bigint),
+    public.dp_create_service_order(text,text,text,uuid,text,text,text),
+    public.dp_update_order_status(bigint,text),
+    public.dp_issue_quote(bigint,text,text,bigint,bigint),
+    public.dp_get_order_history(bigint)
+to authenticated;
+
+commit;

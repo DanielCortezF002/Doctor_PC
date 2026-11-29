@@ -85,7 +85,7 @@ test("Crear orden de servicio", async () => {
       phone: "912345678",
       serial: "DEMO-001",
     },
-    USER_TOKEN,
+    ADMIN_TOKEN,
     mockRpc("dp_create_service_order", 1)
   );
   assert.equal(result.success, true);
@@ -97,7 +97,7 @@ test("Crear orden de servicio", async () => {
 test("Rechazar orden sin cliente", async () => {
   const result = await createServiceOrder(
     { client: " ", device: "Notebook", issue: "Falla" },
-    USER_TOKEN,
+    ADMIN_TOKEN,
     mockRpcError("dp_create_service_order", "FIELDS_REQUIRED: Cliente obligatorio")
   );
   assert.equal(result.success, false);
@@ -109,7 +109,7 @@ test("Rechazar orden sin cliente", async () => {
 test("Rechazar orden sin equipo", async () => {
   const result = await createServiceOrder(
     { client: "Demo", device: " ", issue: "Falla" },
-    USER_TOKEN,
+    ADMIN_TOKEN,
     mockRpcError("dp_create_service_order", "FIELDS_REQUIRED: Equipo obligatorio")
   );
   assert.equal(result.success, false);
@@ -123,7 +123,7 @@ test("Rechazar orden sin equipo", async () => {
 test("Avanzar a Diagnostico", async () => {
   const result = await updateOrderStatus(
     { order_id: 1, target_status: "Diagnostico" },
-    USER_TOKEN,
+    ADMIN_TOKEN,
     mockRpc("dp_update_order_status", null)
   );
   assert.equal(result.success, true);
@@ -132,7 +132,7 @@ test("Avanzar a Diagnostico", async () => {
 test("Rechazar salto de estado invalido", async () => {
   const result = await updateOrderStatus(
     { order_id: 1, target_status: "Entregado" },
-    USER_TOKEN,
+    ADMIN_TOKEN,
     mockRpcError("dp_update_order_status", "INVALID_TRANSITION: Transicion invalida de Recibido a Entregado")
   );
   assert.equal(result.success, false);
@@ -144,7 +144,7 @@ test("Rechazar salto de estado invalido", async () => {
 test("Rechazar Presupuesto emitido sin diagnostico", async () => {
   const result = await updateOrderStatus(
     { order_id: 1, target_status: "Presupuesto emitido" },
-    USER_TOKEN,
+    ADMIN_TOKEN,
     mockRpcError("dp_update_order_status", "DIAGNOSIS_REQUIRED: Registrar diagnostico y presupuesto con dp_issue_quote")
   );
   assert.equal(result.success, false);
