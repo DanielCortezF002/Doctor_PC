@@ -17,6 +17,7 @@ import type {
 // ─── Supabase RPC caller ───
 
 type SupabaseRpcOptions = {
+  allowEmpty?: boolean;
   functionName: string;
   params: Record<string, unknown>;
   authToken: string;
@@ -49,6 +50,14 @@ async function rpc<T>(
   if (!response.ok) {
     const body = await response.text();
     throw new Error(`Supabase RPC error: HTTP ${response.status} - ${body}`);
+  }
+
+  if (response.status === 204) {
+    if (!options.allowEmpty) {
+      throw new Error("INTERNAL_ERROR: Respuesta RPC vacia");
+    }
+
+    return undefined as T;
   }
 
   return response.json() as Promise<T>;
@@ -148,6 +157,7 @@ export async function updateOrderStatus(
   try {
     await rpc<void>(
       {
+        allowEmpty: true,
         functionName: "dp_update_order_status",
         params: {
           p_order_id: req.order_id,
@@ -171,6 +181,7 @@ export async function addDiagnostic(
   try {
     await rpc<void>(
       {
+        allowEmpty: true,
         functionName: "dp_issue_quote",
         params: {
           p_order_id: req.order_id,
@@ -197,6 +208,7 @@ export async function approveBudget(
   try {
     await rpc<void>(
       {
+        allowEmpty: true,
         functionName: "dp_update_order_status",
         params: {
           p_order_id: req.order_id,

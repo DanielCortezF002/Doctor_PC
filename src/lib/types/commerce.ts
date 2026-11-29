@@ -61,11 +61,12 @@ export type ArchiveProductRequest = {
 export type CartItem = {
   product_id: number;
   quantity: number;      // positive integer
+  discount?: number;
 };
 
 export type CheckoutRequest = {
   items: CartItem[];
-  customer_id: string;         // UUID from auth
+  customer_id: string | null;         // UUID from auth
   idempotency_key: string;     // UUID for deduplication
 };
 
@@ -83,7 +84,7 @@ export type PurchaseItem = {
 
 export type Purchase = {
   id: string;             // UUID
-  customer_id: string;
+  customer_id: string | null;
   total: number;
   payment_method: string;
   created_at: string;
