@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { AuthSession } from "@/lib/supabaseAuth";
 import RemoteServicePanel from "@/components/RemoteServicePanel";
+import Storefront from "./Storefront";
 import type {
   Product, ProductCost, ProfitReport, CartItem, CheckoutRequest, PurchaseItem
 } from "@/lib/types/commerce";
@@ -500,91 +501,65 @@ export default function RemoteWorkspace({
             )}
 
             {(tab === "Ventas" || tab === "Tienda") && (
-              <>
-                <p>Credito simulado ilimitado. Sin cobros reales.</p>
+              <Storefront
+                products={activeProducts}
+                quantities={new Map(cart.map(item => [item.product_id, item.quantity]))}
+                disabled={blocked || !!pending}
+                cartTitle={admin ? "Venta en local" : "Mi carrito"}
+                onAdd={id => {
+                  const product = activeProducts.find(item => item.id === id);
+                  if (product) changeQuantity(product, 1);
+                }}
+                onRemove={id => {
+                  const product = activeProducts.find(item => item.id === id);
+                  if (product) changeQuantity(product, -1);
+                }}
+              >
+                {cart.map(item => {
+                  const product = products.find(p => p.id === item.product_id);
 
-                <input
-                  aria-label="Buscar productos"
-                  placeholder="Buscar productos"
-                  value={search}
-                  onChange={event => setSearch(event.target.value)}
-                />
+                  return (
+                    <div className="pc-shop-record" key={item.product_id}>
+                      <strong>{product?.name ?? "Producto"} × {item.quantity}</strong>
+                      <small>{money((product?.price ?? 0) * item.quantity)}</small>
 
-                <div className="dp-products">
-                  {visible.map(p => {
-                    const quantity = cart.find(
-                      item => item.product_id === p.id
-                    )?.quantity ?? 0;
+                      {admin && (
+                        <label>Descuento total de la línea
+                          <input
+                            type="number"
+                            min="0"
+                            step="1"
+                            disabled={blocked || !!pending}
+                            value={item.discount ?? 0}
+                            onChange={event => {
+                              const discount = Number(event.target.value);
 
-                    return (
-                      <article key={p.id} className="dp-product">
-                        <p className="dp-eyebrow">{p.category}</p>
-                        <h2>{p.name}</h2>
-                        <strong className="dp-price">{money(p.price)}</strong>
-                        <p>Disponibles: {p.stock}</p>
-                        <div className="dp-actions">
-                          <button className="secondary"
-                            disabled={blocked || !!pending || quantity === 0}
-                            onClick={() => changeQuantity(p, -1)}>-</button>
-                          <span>{quantity}</span>
-                          <button className="primary"
-                            disabled={blocked || !!pending || quantity >= p.stock}
-                            onClick={() => changeQuantity(p, 1)}>Agregar +</button>
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
+                              if (Number.isSafeInteger(discount) && discount >= 0) {
+                                setCart(previous => previous.map(line =>
+                                  line.product_id === item.product_id
+                                    ? { ...line, discount } : line
+                                ));
+                              }
+                            }}
+                          />
+                        </label>
+                      )}
+                    </div>
+                  );
+                })}
 
-                <section className="dp-product">
-                  <h2>{admin ? "Venta en local" : "Mi carrito"}</h2>
-                  {cart.length === 0 && <p>Carrito vacio.</p>}
-
-                  {cart.map(item => {
-                    const product = products.find(p => p.id === item.product_id);
-
-                    return (
-                      <div className="dp-cart-line" key={item.product_id}>
-                        <span>{product?.name ?? "Producto"} x {item.quantity}</span>
-                        <strong>{money(
-                          (product?.price ?? 0) * item.quantity
-                        )}</strong>
-
-                        {admin && (
-                          <label>Descuento total de la linea
-                            <input
-                              type="number"
-                              min="0"
-                              step="1"
-                              disabled={blocked || !!pending}
-                              value={item.discount ?? 0}
-                              onChange={event => {
-                                const discount = Number(event.target.value);
-
-                                if (Number.isSafeInteger(discount) && discount >= 0) {
-                                  setCart(previous => previous.map(line =>
-                                    line.product_id === item.product_id
-                                      ? { ...line, discount } : line
-                                  ));
-                                }
-                              }}
-                            />
-                          </label>
-                        )}
-                      </div>
-                    );
-                  })}
-
-                  <h2>Total estimado: {money(total)}</h2>
-                  <small>El servidor valida precio, stock y monto final.</small>
-
-                  <button className="primary"
-                    disabled={blocked || (!pending && cart.length === 0)}
-                    onClick={() => void checkout()}>
-                    {pending ? "Reintentar misma compra" : "Confirmar compra simulada"}
-                  </button>
-                </section>
-              </>
+                {(cart.length > 0 || pending) && (
+                  <>
+                    <p className="pc-shop-price">Total estimado {money(total)}</p>
+                    <small>Crédito simulado. El servidor valida precio, stock y monto final.</small>
+                    <button className="pc-shop-primary" type="button"
+                      disabled={blocked || (!pending && cart.length === 0)}
+                      onClick={() => void checkout()}>
+                      {pending ? "Reintentar misma compra" : "Confirmar compra simulada"}
+                    </button>
+                  </>
+                )}
+              </Storefront>
             )}
 
             {(tab === "Mis compras" || tab === "Ventas") && (

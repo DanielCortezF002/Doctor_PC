@@ -1,45 +1,22 @@
 "use client";
 
 import { useState } from "react";
-
-import {
-  quoteCart,
-  setCartQuantity,
-  type CartLine,
-  type StoreProduct
-} from "@/lib/cart";
+import Storefront from "./Storefront";
+import { quoteCart, setCartQuantity, type CartLine, type StoreProduct } from "@/lib/cart";
 
 type Props = {
   products: StoreProduct[];
   onCheckout: (cart: CartLine[]) => boolean;
+  headingLevel?: "h1" | "h2";
 };
 
-const money = (value: number) =>
-  new Intl.NumberFormat("es-CL", {
-    style: "currency",
-    currency: "CLP"
-  }).format(value);
+const money = new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP" });
 
-export default function StorePanel({
-  products,
-  onCheckout
-}: Props) {
+export default function StorePanel({ products, onCheckout, headingLevel }: Props) {
   const [cart, setCart] = useState<CartLine[]>([]);
-  const [search, setSearch] = useState("");
-  const [category, setCategory] = useState("");
   const [message, setMessage] = useState("");
 
-  const available = products.filter(p => !p.archived);
-
-  const categories = [...new Set(
-    available.map(p => p.category)
-  )];
-
-  const visible = available.filter(p =>
-    p.name.toLowerCase().includes(search.toLowerCase()) &&
-    (!category || p.category === category)
-  );
-
+  const quantities = new Map(cart.map(line => [line.productId, line.quantity]));
   let quote: ReturnType<typeof quoteCart> | null = null;
   let quoteError = "";
 
@@ -47,208 +24,90 @@ export default function StorePanel({
     try {
       quote = quoteCart(products, cart);
     } catch (error) {
-      quoteError = error instanceof Error
-        ? error.message : "Carrito invalido";
+      quoteError = error instanceof Error ? error.message : "Carrito inválido";
     }
   }
 
-  function change(product: StoreProduct, quantity: number) {
+  function change(product: StoreProduct, delta: number) {
     try {
-      setCart(setCartQuantity(cart, product, quantity));
+      const quantity = quantities.get(product.id) ?? 0;
+      setCart(setCartQuantity(cart, product, quantity + delta));
       setMessage("");
     } catch (error) {
-      setMessage(error instanceof Error
-        ? error.message : "Operacion invalida");
+      setMessage(error instanceof Error ? error.message : "Operación inválida");
     }
+  }
+
+  function changeFromCatalog(productId: number, delta: number) {
+    const product = products.find(item => item.id === productId);
+    if (product) change(product, delta);
   }
 
   function checkout() {
     if (!quote) return;
 
-    const total = quote.total;
-
     if (onCheckout(cart)) {
       setCart([]);
-      setMessage(
-        `Compra simulada realizada por ${money(total)}.`
-      );
+      setMessage(`Compra simulada realizada por ${money.format(quote.total)}.`);
     } else {
       setMessage("No se pudo completar la compra.");
     }
   }
 
   return (
-    <>
-      <section className="panel">
-        <p className="eyebrow">DOCTOR PC / TIENDA ONLINE</p>
-        <h2>Tecnologia, accesorios y componentes</h2>
-        <p className="muted">
-          Explora nuestros productos y simula una compra.
-        </p>
+    <Storefront
+      products={products.filter(product => !product.archived)}
+      quantities={quantities}
+      onAdd={id => changeFromCatalog(id, 1)}
+      onRemove={id => changeFromCatalog(id, -1)}
+      headingLevel={headingLevel}
+    >
+      {cart.map(line => {
+        const product = products.find(item => item.id === line.productId);
 
-        <div className="notice">
-          DEMO: credito ficticio ilimitado.
-          No se realizan cobros reales.
-        </div>
-
-        <input
-          aria-label="Buscar producto"
-          placeholder="Que producto estas buscando?"
-          value={search}
-          onChange={e => setSearch(e.target.value)}
-        />
-
-        <select
-          aria-label="Categoria"
-          value={category}
-          onChange={e => setCategory(e.target.value)}
-        >
-          <option value="">Todas las categorias</option>
-          {categories.map(c => (
-            <option key={c}>{c}</option>
-          ))}
-        </select>
-      </section>
-
-      <div className="catalog">
-        {visible.map(product => {
-          const quantity = cart.find(
-            line => line.productId === product.id
-          )?.quantity ?? 0;
-
-          return (
-            <article className="panel product" key={product.id}>
-              <small>{product.category}</small>
-              <h2>{product.name}</h2>
-
-              <strong className="price">
-                {money(product.price)}
-              </strong>
-
-              <p className="muted">
-                {product.stock} unidades disponibles
-              </p>
-
-              <button
-                className="primary"
-                disabled={quantity >= product.stock}
-                onClick={() => change(product, quantity + 1)}
-              >
-                {product.stock === 0
-                  ? "Sin stock"
-                  : "Agregar al carrito"}
-              </button>
-
-              {quantity > 0 && (
-                <small>En carrito: {quantity}</small>
+        return (
+          <div className="pc-shop-record" key={line.productId}>
+            <strong>{product?.name ?? "Producto no disponible"}</strong>
+            <small>
+              {line.quantity} {line.quantity === 1 ? "unidad" : "unidades"}
+              {product && ` · ${money.format(product.price * line.quantity)}`}
+            </small>
+            <div className="pc-shop-actions">
+              {product && (
+                <>
+                  <button className="pc-shop-secondary" type="button"
+                    aria-label={`Reducir cantidad de ${product.name} en el carrito`}
+                    onClick={() => change(product, -1)}>−</button>
+                  <button className="pc-shop-secondary" type="button"
+                    aria-label={`Aumentar cantidad de ${product.name} en el carrito`}
+                    disabled={product.archived || line.quantity >= product.stock}
+                    onClick={() => change(product, 1)}>+</button>
+                </>
               )}
-            </article>
-          );
-        })}
-      </div>
-
-      {!visible.length && (
-        <p className="muted">
-          No hay productos coincidentes.
-        </p>
-      )}
-
-      <section className="panel">
-        <h2>Mi carrito de compras</h2>
-
-        {!cart.length && (
-          <p className="muted">Tu carrito esta vacio.</p>
-        )}
-
-        {cart.map(line => {
-          const product = products.find(
-            p => p.id === line.productId
-          );
-
-          return (
-            <div className="record" key={line.productId}>
-              <div>
-                <strong>
-                  {product?.name ?? "Producto no disponible"}
-                </strong>
-                <small>Cantidad: {line.quantity}</small>
-                {product && (
-                  <small>
-                    {money(product.price * line.quantity)}
-                  </small>
-                )}
-              </div>
-
-              <div>
-                {product && (
-                  <>
-                    <button className="secondary"
-                      onClick={() => change(
-                        product, line.quantity - 1
-                      )}>
-                      -1
-                    </button>
-
-                    <button className="secondary"
-                      disabled={
-                        product.archived ||
-                        line.quantity >= product.stock
-                      }
-                      onClick={() => change(
-                        product, line.quantity + 1
-                      )}>
-                      +1
-                    </button>
-                  </>
-                )}
-
-                <button className="secondary"
-                  onClick={() => setCart(
-                    cart.filter(
-                      c => c.productId !== line.productId
-                    )
-                  )}>
-                  Quitar
-                </button>
-              </div>
+              <button className="pc-shop-secondary" type="button"
+                aria-label={`Quitar ${product?.name ?? "producto no disponible"} del carrito`}
+                onClick={() => setCart(cart.filter(item => item.productId !== line.productId))}>
+                Quitar
+              </button>
             </div>
-          );
-        })}
+          </div>
+        );
+      })}
 
-        {quoteError && (
-          <p className="notice" role="alert">{quoteError}</p>
-        )}
-
-        {quote && (
-          <>
-            <p>Unidades: {quote.units}</p>
-            <h2>Total: {money(quote.total)}</h2>
-          </>
-        )}
-
-        <p className="muted">
-          Metodo de pago: credito simulado ilimitado.
-        </p>
-
-        <button className="primary"
-          disabled={!quote}
-          onClick={checkout}>
-          Confirmar compra simulada
-        </button>
-
-        {cart.length > 0 && (
-          <button className="secondary"
-            onClick={() => setCart([])}>
+      {quoteError && <p role="alert">{quoteError}</p>}
+      {quote && <p className="pc-shop-price">Total referencial {money.format(quote.total)}</p>}
+      {cart.length > 0 && (
+        <>
+          <small>Crédito simulado. Sin cobros reales.</small>
+          <button className="pc-shop-primary" type="button" disabled={!quote} onClick={checkout}>
+            Confirmar compra simulada
+          </button>
+          <button className="pc-shop-secondary" type="button" onClick={() => setCart([])}>
             Vaciar carrito
           </button>
-        )}
-
-        {message && (
-          <div className="notice" role="status">
-            {message}
-          </div>
-        )}
-      </section>
-    </>
+        </>
+      )}
+      <div role="status">{message}</div>
+    </Storefront>
   );
 }
